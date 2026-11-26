@@ -118,4 +118,18 @@ double normalize_points(std::vector<Eigen::Vector2d> &x1, std::vector<Eigen::Vec
 // Calculate whether F would yield real focals, assumes both pp at [0, 0]
 bool calculate_RFC(const Eigen::Matrix3d &F);
 
+// Checks that both cameras of an initial model of the (shared) rd fundamental estimators are DIVISION or
+// SIMPLE_DIVISION with unit focal length and zero principal point (up to a small tolerance) and, if shared_k is set,
+// that both have the same distortion parameter. Throws std::invalid_argument otherwise, leaving the input unchanged.
+// On success, converts the cameras to the DIVISION {1, 1, 0, 0, k} cameras used by the estimators.
+void check_rd_initial_model(ProjectiveImagePair *F_cam_pair, bool shared_k);
+
+// Checks that both cameras of an initial model of the shared/varying focal (monodepth) relative pose estimators are
+// SIMPLE_PINHOLE or PINHOLE with a positive focal length that is equal in x and y, and with principal points pp1 and
+// pp2 (up to a small tolerance). If shared_focal is set, both cameras must also have the same focal length. Throws
+// std::invalid_argument otherwise, leaving the input unchanged. On success, converts the cameras to SIMPLE_PINHOLE
+// {f, pp(0), pp(1)}, keeping their image size.
+void check_focal_initial_model(Camera *camera1, Camera *camera2, const Point2D &pp1, const Point2D &pp2,
+                               bool shared_focal);
+
 } // namespace poselib

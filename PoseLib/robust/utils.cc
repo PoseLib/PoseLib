@@ -30,6 +30,10 @@
 
 #include "PoseLib/misc/essential.h"
 
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
 namespace poselib {
 
 // Returns MSAC score
@@ -723,6 +727,58 @@ bool calculate_RFC(const Eigen::Matrix3d &F) {
     if (num * den < 0)
         return false;
     return true;
+}
+
+void check_rd_initial_model(ProjectiveImagePair *F_cam_pair, bool shared_k) {
+    constexpr double tol = 1e-8;
+    Camera &cam1 = F_cam_pair->camera1, &cam2 = F_cam_pair->camera2;
+
+    // Validate both cameras before modifying anything so that a failed check leaves the input untouched.
+    for (const Camera *cam : {&cam1, &cam2}) {
+        // Unit focal length and zero principal point means that the calibration matrix is the identity
+        if ((cam->model_id != DivisionCameraModel::model_id && cam->model_id != SimpleDivisionCameraModel::model_id) ||
+            !cam->calib_matrix().isIdentity(tol)) {
+            throw std::invalid_argument("Initial rd fundamental model requires DIVISION or SIMPLE_DIVISION cameras "
+                                        "with unit focal length and zero principal point.");
+        }
+    }
+
+    const double k1 = cam1.params.back(), k2 = cam2.params.back();
+    if (shared_k && std::abs(k1 - k2) > tol * std::max(std::abs(k1), std::abs(k2))) {
+        throw std::invalid_argument("Initial shared rd fundamental model requires equal distortion parameters.");
+    }
+
+    // Keep the image size of the input cameras
+    cam1 = Camera(DivisionCameraModel::model_id, {1.0, 1.0, 0.0, 0.0, k1}, cam1.width, cam1.height);
+    cam2 = Camera(DivisionCameraModel::model_id, {1.0, 1.0, 0.0, 0.0, shared_k ? k1 : k2}, cam2.width, cam2.height);
+}
+
+void check_focal_initial_model(Camera *camera1, Camera *camera2, const Point2D &pp1, const Point2D &pp2,
+                               bool shared_focal) {
+    constexpr double tol = 1e-8;
+
+    // Validate both cameras before modifying anything so that a failed check leaves the input untouched.
+    const Camera *cams[2] = {camera1, camera2};
+    const Point2D *pps[2] = {&pp1, &pp2};
+    for (int i = 0; i < 2; ++i) {
+        const Camera *cam = cams[i];
+        if ((cam->model_id != SimplePinholeCameraModel::model_id && cam->model_id != PinholeCameraModel::model_id) ||
+            cam->focal() <= 0.0 || std::abs(cam->focal_x() - cam->focal_y()) > tol * cam->focal() ||
+            !(cam->principal_point() - *pps[i]).isZero(tol)) {
+            throw std::invalid_argument("Initial focal relative pose model requires SIMPLE_PINHOLE or PINHOLE cameras "
+                                        "with positive focal length, equal in x and y, and the given principal point.");
+        }
+    }
+
+    const double f1 = camera1->focal(), f2 = camera2->focal();
+    if (shared_focal && std::abs(f1 - f2) > tol * std::max(f1, f2)) {
+        throw std::invalid_argument("Initial shared focal relative pose model requires equal focal lengths.");
+    }
+
+    // Keep the image size of the input cameras
+    *camera1 = Camera(SimplePinholeCameraModel::model_id, {f1, pp1(0), pp1(1)}, camera1->width, camera1->height);
+    *camera2 = Camera(SimplePinholeCameraModel::model_id, {shared_focal ? f1 : f2, pp2(0), pp2(1)}, camera2->width,
+                      camera2->height);
 }
 
 } // namespace poselib
