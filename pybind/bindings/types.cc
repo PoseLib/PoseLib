@@ -65,18 +65,68 @@ void register_types(py::module &m) {
                    "shift2: " + std::to_string(a.shift2) + "]";
         });
 
+    // Live view of Camera.params: items can be read and written in place, the length is fixed by the camera model
+    auto normalize_index = [](const CameraParams &self, py::ssize_t i) {
+        const py::ssize_t n = static_cast<py::ssize_t>(self.size());
+        if (i < 0) {
+            i += n;
+        }
+        if (i < 0 || i >= n) {
+            throw py::index_error("Camera params index out of range");
+        }
+        return static_cast<size_t>(i);
+    };
+    py::classh<CameraParams>(m, "CameraParams")
+        .def("__len__", &CameraParams::size)
+        .def("__getitem__",
+             [normalize_index](const CameraParams &self, py::ssize_t i) { return self[normalize_index(self, i)]; })
+        .def("__getitem__",
+             [](const CameraParams &self, const py::slice &slice) {
+                 size_t start = 0, stop = 0, step = 0, length = 0;
+                 if (!slice.compute(self.size(), &start, &stop, &step, &length)) {
+                     throw py::error_already_set();
+                 }
+                 std::vector<double> out(length);
+                 for (size_t k = 0; k < length; ++k, start += step) {
+                     out[k] = self[start];
+                 }
+                 return out;
+             })
+        .def("__setitem__", [normalize_index](CameraParams &self, py::ssize_t i,
+                                              double value) { self[normalize_index(self, i)] = value; })
+        .def(
+            "__iter__", [](const CameraParams &self) { return py::make_iterator(self.begin(), self.end()); },
+            py::keep_alive<0, 1>())
+        .def(
+            "__eq__", [](const CameraParams &self, const std::vector<double> &other) { return self.vector() == other; },
+            py::is_operator())
+        .def("tolist", [](const CameraParams &self) { return self.vector(); }, "Returns a copy of the params as a list.")
+        .def("__repr__", [](const CameraParams &self) { return py::repr(py::cast(self.vector())); });
+
     py::classh<Camera>(m, "Camera")
-        .def(py::init<>())
-        .def(py::init<const std::string &, const std::vector<double> &, int, int>())
+        .def(py::init<>(), "Camera with the null model (identity intrinsics).")
+        .def(py::init<int>(), py::arg("model_id"), "Camera of the given model id with default params.")
+        .def(py::init<const std::string &, const std::vector<double> &, int, int>(), py::arg("model_name"),
+             py::arg("params"), py::arg("width") = 0, py::arg("height") = 0,
+             "Camera of the given model. Empty params are filled with defaults.")
+        .def(py::init<int, const std::vector<double> &, int, int>(), py::arg("model_id"), py::arg("params"),
+             py::arg("width") = 0, py::arg("height") = 0,
+             "Camera of the given model id. Empty params are filled with defaults.")
+        .def(py::init<const std::string &>(), py::arg("init_txt"),
+             "Camera from a model name (default params) or a cameras.txt line.")
+        .def(py::init<const Camera &>(), py::arg("other"), "Copy of another camera.")
         .def(py::init([](const py::dict &dict) { return camera_from_dict(dict); }))
         .def_property_readonly("model_id", [](const Camera &self) { return static_cast<int>(self.model_id); },
                                "Camera model id. Fixed at construction: create a new Camera to change the model.")
         .def_readwrite("width", &Camera::width)
         .def_readwrite("height", &Camera::height)
         .def_property(
-            "params", [](const Camera &self) { return self.params.vector(); },
+            "params",
+            py::cpp_function([](Camera &self) -> CameraParams & { return self.params; },
+                             py::return_value_policy::reference_internal),
             [](Camera &self, const std::vector<double> &params) { self.params = params; },
-            "Camera parameters (see params_info()). Can be replaced by a list of the same length only.")
+            "Camera parameters (see params_info()), a live view: camera.params[i] = v changes the camera. Can be "
+            "replaced by a sequence of the same length only. Use params.tolist() for a copy.")
         .def("focal", &Camera::focal, "Returns the camera focal length.")
         .def("focal_x", &Camera::focal_x, "Returns the camera focal_x.")
         .def("focal_y", &Camera::focal_y, "Returns the camera focal_y.")
