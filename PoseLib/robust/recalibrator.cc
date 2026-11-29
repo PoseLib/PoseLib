@@ -26,7 +26,6 @@ BundleStats recalibrate(const std::vector<Point2D> &x, const Camera &source, Cam
     source.unproject(x, &x_unproj);
 
     // Initialize target camera
-    target->init_params();
     target->width = source.width;
     target->height = source.height;
     Eigen::Vector2d pp = source.principal_point();
