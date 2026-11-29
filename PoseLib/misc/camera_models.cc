@@ -35,6 +35,8 @@
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <type_traits>
+#include <utility>
 
 namespace poselib {
 
@@ -92,6 +94,21 @@ Camera &Camera::operator=(const Camera &other) {
     width = other.width;
     height = other.height;
     params.values_ = other.params.values_;
+    return *this;
+}
+
+// Moves must be noexcept so std::vector<Camera> / std::vector<Image> move instead of copy when they grow
+static_assert(std::is_nothrow_move_constructible<Camera>::value, "Camera must be nothrow move constructible");
+static_assert(std::is_nothrow_move_assignable<Camera>::value, "Camera must be nothrow move assignable");
+
+Camera &Camera::operator=(Camera &&other) noexcept {
+    if (this == &other) {
+        return *this;
+    }
+    model_id.id_ = other.model_id.id_;
+    width = other.width;
+    height = other.height;
+    params.values_ = std::move(other.params.values_);
     return *this;
 }
 

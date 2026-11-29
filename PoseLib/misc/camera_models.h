@@ -79,6 +79,7 @@ class CameraModelIdValue {
 class CameraParams {
   public:
     CameraParams(const CameraParams &) = default;
+    CameraParams(CameraParams &&) noexcept = default;
 
     double &operator[](size_t i) { return values_[i]; }
     const double &operator[](size_t i) const { return values_[i]; }
@@ -123,7 +124,9 @@ struct Camera {
 
     // Whole cameras can be copied and assigned (this is the way to change the model of a camera)
     Camera(const Camera &other) = default;
+    Camera(Camera &&other) noexcept = default;
     Camera &operator=(const Camera &other);
+    Camera &operator=(Camera &&other) noexcept;
 
     // Ensures the parameters are valid
     // If params are empty they are initialized with defaults:
