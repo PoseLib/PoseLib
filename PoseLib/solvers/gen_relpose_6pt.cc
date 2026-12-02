@@ -1426,6 +1426,12 @@ int gen_relpose_6pt(const std::vector<Eigen::Vector3d> &p1, const std::vector<Ei
     AM(62, 63) = 1.0;
     AM.row(63) = -C12.row(98);
 
+    output->clear();
+    // A singular elimination system can produce a non-finite action matrix even for finite input rays.
+    if (!AM.allFinite()) {
+        return 0;
+    }
+
     Eigen::Matrix<double, 3, 64> sols;
     sols.setZero();
     int n_roots = 0;
@@ -1459,7 +1465,6 @@ int gen_relpose_6pt(const std::vector<Eigen::Vector3d> &p1, const std::vector<Ei
     }
 #endif
 
-    output->clear();
     output->reserve(n_roots);
     for (int sol_k = 0; sol_k < n_roots; ++sol_k) {
         CameraPose pose;
