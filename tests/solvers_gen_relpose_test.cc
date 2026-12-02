@@ -1,5 +1,6 @@
 #include "PoseLib/misc/essential.h"
 #include "PoseLib/solvers/gen_relpose_5p1pt.h"
+#include "PoseLib/solvers/gen_relpose_6pt.h"
 #include "test.h"
 #include "test_rng.h"
 
@@ -53,6 +54,25 @@ bool test_gen_relpose_5p1pt() {
     return true;
 }
 
+bool test_gen_relpose_6pt_central_sample() {
+    // All six matches come from one camera in each rig. Translation scale is unobservable.
+    const std::vector<Eigen::Vector3d> centers(6, Eigen::Vector3d::Zero());
+    const Eigen::Vector3d t(0.5, 0.1, 0.2);
+    const Eigen::Vector3d points[] = {{-1, 0, 4}, {1, 1, 5}, {0, -1, 3}, {2, -1, 6}, {-2, 1, 4}, {1, 2, 7}};
+    std::vector<Eigen::Vector3d> x1, x2;
+    for (const Eigen::Vector3d &X : points) {
+        x1.push_back(X.normalized());
+        x2.push_back((X + t).normalized());
+    }
+
+    CameraPoseVector solutions(1);
+    REQUIRE_EQ(gen_relpose_6pt(centers, x1, centers, x2, &solutions), 0);
+    REQUIRE(solutions.empty());
+    return true;
+}
+
 } // namespace
 
-std::vector<Test> register_solvers_gen_relpose_test() { return {TEST(test_gen_relpose_5p1pt)}; }
+std::vector<Test> register_solvers_gen_relpose_test() {
+    return {TEST(test_gen_relpose_5p1pt), TEST(test_gen_relpose_6pt_central_sample)};
+}
