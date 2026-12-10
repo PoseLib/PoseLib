@@ -30,7 +30,9 @@
 
 #include <Eigen/Eigen>
 #include <algorithm>
+#include <cmath>
 #include <complex>
+#include <limits>
 #include <type_traits>
 
 namespace poselib {
@@ -110,6 +112,8 @@ bool solve_cubic_single_real(double c2, double c1, double c0, double &root) {
             return true;
         } else {
             c = 3.0 * b / (2.0 * a) * std::sqrt(-3.0 / a);
+            // |c| <= 1 in exact arithmetic; near a double root, rounding can push it past 1, where acos is NaN
+            c = std::clamp(c, -1.0, 1.0);
             root = 2.0 * std::sqrt(-a / 3.0) * std::cos(std::acos(c) / 3.0) - c2 / 3.0;
         }
     } else {
@@ -134,6 +138,8 @@ int solve_cubic_real(double c2, double c1, double c0, double roots[3]) {
         n_roots = 1;
     } else {
         c = 3.0 * b / (2.0 * a) * std::sqrt(-3.0 / a);
+        // |c| <= 1 in exact arithmetic; near a double root, rounding can push it past 1, where acos is NaN
+        c = std::clamp(c, -1.0, 1.0);
         double d = 2.0 * std::sqrt(-a / 3.0);
         roots[0] = d * std::cos(std::acos(c) / 3.0) - c2 / 3.0;
         roots[1] = d * std::cos(std::acos(c) / 3.0 - 2.09439510239319526263557236234192) - c2 / 3.0; // 2*pi/3
@@ -141,13 +147,43 @@ int solve_cubic_real(double c2, double c1, double c0, double roots[3]) {
         n_roots = 3;
     }
 
-    // single newton iteration
+    // Single Newton iteration. Near a double root f' is about 0, and the step can throw the root far off, onto another
+    // root, or give 0 / 0: a step that isn't tiny is kept only if the root doesn't leave its interval (a closed-form
+    // root just outside it may move toward it) and |f| doesn't increase beyond its rounding error
     for (int i = 0; i < n_roots; ++i) {
         double x = roots[i];
         double x2 = x * x;
         double x3 = x * x2;
-        double dx = -(x3 + c2 * x2 + c1 * x + c0) / (3 * x2 + 2 * c2 * x + c1);
-        roots[i] += dx;
+        double fx = x3 + c2 * x2 + c1 * x + c0;
+        double y = x - fx / (3 * x2 + 2 * c2 * x + c1);
+        if (std::abs(y - x) <= 1e-10 * std::abs(x)) {
+            // The usual tiny step
+            roots[i] = y;
+            continue;
+        }
+        // The interval that holds the root: with three distinct roots (a < 0), the critical points
+        // m -+ h separate roots[0] >= roots[1] >= roots[2] (acos is in [0, pi])
+        const double inf = std::numeric_limits<double>::infinity();
+        double lo = -inf, hi = inf;
+        if (n_roots == 3 && a < 0) {
+            const double h = std::sqrt(-a / 3.0), m = -c2 / 3.0;
+            if (i == 0) {
+                lo = m + h;
+            } else if (i == 1) {
+                lo = m - h;
+                hi = m + h;
+            } else {
+                hi = m - h;
+            }
+        }
+        double fy = ((y + c2) * y + c1) * y + c0;
+        // A bound on the rounding error of fy: about 3 eps times the Horner sum of the |terms|, with a margin
+        double ay = std::abs(y);
+        double tol = 8 * std::numeric_limits<double>::epsilon() *
+                     (((ay + std::abs(c2)) * ay + std::abs(c1)) * ay + std::abs(c0));
+        if (std::isfinite(fy) && y >= std::min(lo, x) && y <= std::max(hi, x) &&
+            std::abs(fy) <= std::max(std::abs(fx), tol))
+            roots[i] = y;
     }
     return n_roots;
 }
