@@ -345,6 +345,51 @@ bool test_shared_rd_fundamental_pose_refinement() {
     return true;
 }
 
+bool test_fundamental_fastpath_loss_parity() {
+    const size_t N = 40;
+    std::string camera_str = "0 PINHOLE 1 1 2.0 2.0 0.5 0.5";
+    Camera camera;
+    camera.initialize_from_txt(camera_str);
+
+    CameraPose pose;
+    Eigen::Matrix3d F;
+    std::vector<Eigen::Vector2d> x1, x2;
+    setup_scene(N, pose, F, x1, x2, camera, camera, "fundamental_fastpath_parity");
+
+    test_rng::Rng rng = test_rng::make_rng("fundamental_fastpath_parity_noise");
+    std::vector<double> weights(N, 1.0);
+    for (size_t i = 0; i < N; ++i) {
+        const double noise_scale = (i % 4 == 0) ? 0.2 : 0.002;
+        x1[i] += test_rng::symmetric_vec2(rng, noise_scale);
+        x2[i] += test_rng::symmetric_vec2(rng, noise_scale);
+        weights[i] = (i % 7 == 0) ? 0.0 : (0.5 + 0.25 * static_cast<double>(i % 5));
+    }
+
+    FactorizedFundamentalMatrix FF(F);
+    const auto losses = make_all_test_losses(0.01);
+    for (const auto &loss : losses) {
+        PinholeFundamentalRefiner<UniformWeightVector, NormalAccumulator> ref_n(x1, x2);
+        PinholeFundamentalRefiner<UniformWeightVector, TestAccumulator> ref_t(x1, x2);
+        REQUIRE(verify_normal_acc_parity(ref_n, ref_t, FF, loss));
+
+        PinholeFundamentalRefiner<std::vector<double>, NormalAccumulator> ref_wn(x1, x2, weights);
+        PinholeFundamentalRefiner<std::vector<double>, TestAccumulator> ref_wt(x1, x2, weights);
+        REQUIRE(verify_normal_acc_parity(ref_wn, ref_wt, FF, loss));
+    }
+
+    // Empty & all-outlier edge cases
+    std::vector<Point2D> empty1, empty2;
+    PinholeFundamentalRefiner<UniformWeightVector, NormalAccumulator> empty_n(empty1, empty2);
+    PinholeFundamentalRefiner<UniformWeightVector, TestAccumulator> empty_t(empty1, empty2);
+    REQUIRE(verify_normal_acc_parity(empty_n, empty_t, FF, std::make_shared<TruncatedLoss>(0.01)));
+
+    PinholeFundamentalRefiner<UniformWeightVector, NormalAccumulator> out_n(x1, x2);
+    PinholeFundamentalRefiner<UniformWeightVector, TestAccumulator> out_t(x1, x2);
+    REQUIRE(verify_normal_acc_parity(out_n, out_t, FF, std::make_shared<TruncatedLoss>(1e-12)));
+
+    return true;
+}
+
 } // namespace test::fundamental
 
 using namespace test::fundamental;
@@ -352,5 +397,6 @@ std::vector<Test> register_optim_fundamental_test() {
     return {TEST(test_fundamental_pose_normal_acc),         TEST(test_fundamental_pose_jacobian),
             TEST(test_fundamental_pose_refinement),         TEST(test_rd_fundamental_pose_normal_acc),
             TEST(test_rd_fundamental_pose_jacobian),        TEST(test_rd_fundamental_pose_refinement),
-            TEST(test_shared_rd_fundamental_pose_jacobian), TEST(test_shared_rd_fundamental_pose_refinement)};
+            TEST(test_shared_rd_fundamental_pose_jacobian), TEST(test_shared_rd_fundamental_pose_refinement),
+            TEST(test_fundamental_fastpath_loss_parity)};
 }

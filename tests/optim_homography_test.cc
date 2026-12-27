@@ -361,6 +361,58 @@ bool test_point_line_homography_refinement() {
     return true;
 }
 
+bool test_homography_fastpath_loss_parity() {
+    const size_t N = 30;
+    std::string camera_str = "0 PINHOLE 1 1 1.0 1.0 0.0 0.0";
+    Camera camera;
+    camera.initialize_from_txt(camera_str);
+
+    Eigen::Matrix3d H;
+    std::vector<Eigen::Vector2d> x1, x2;
+    std::vector<Line2D> lines1, lines2;
+    setup_scene_w_lines(N, N, H, x1, x2, lines1, lines2, camera, camera);
+
+    test_rng::Rng rng = test_rng::make_rng("homography_fastpath_parity_noise");
+    std::vector<double> weights(N, 1.0);
+    for (size_t i = 0; i < N; ++i) {
+        const double noise_scale = (i % 4 == 0) ? 0.2 : 0.002;
+        x1[i] += test_rng::symmetric_vec2(rng, noise_scale);
+        x2[i] += test_rng::symmetric_vec2(rng, noise_scale);
+        lines1[i].x1 += test_rng::symmetric_vec2(rng, noise_scale);
+        lines1[i].x2 += test_rng::symmetric_vec2(rng, noise_scale);
+        lines2[i].x1 += test_rng::symmetric_vec2(rng, noise_scale);
+        lines2[i].x2 += test_rng::symmetric_vec2(rng, noise_scale);
+        weights[i] = (i % 7 == 0) ? 0.0 : (0.5 + 0.25 * static_cast<double>(i % 5));
+    }
+
+    const auto losses = make_all_test_losses(0.01);
+    for (const auto &loss : losses) {
+        PinholeHomographyRefiner<UniformWeightVector, NormalAccumulator> ref_n(x1, x2);
+        PinholeHomographyRefiner<UniformWeightVector, TestAccumulator> ref_t(x1, x2);
+        REQUIRE(verify_normal_acc_parity(ref_n, ref_t, H, loss));
+
+        PinholeHomographyRefiner<std::vector<double>, NormalAccumulator> ref_wn(x1, x2, weights);
+        PinholeHomographyRefiner<std::vector<double>, TestAccumulator> ref_wt(x1, x2, weights);
+        REQUIRE(verify_normal_acc_parity(ref_wn, ref_wt, H, loss));
+
+        PinholeLineHomographyRefiner<std::vector<double>, NormalAccumulator> lref_n(lines1, lines2, weights);
+        PinholeLineHomographyRefiner<std::vector<double>, TestAccumulator> lref_t(lines1, lines2, weights);
+        REQUIRE(verify_normal_acc_parity(lref_n, lref_t, H, loss));
+    }
+
+    // Empty & all-outlier edge cases
+    std::vector<Point2D> empty1, empty2;
+    PinholeHomographyRefiner<UniformWeightVector, NormalAccumulator> empty_n(empty1, empty2);
+    PinholeHomographyRefiner<UniformWeightVector, TestAccumulator> empty_t(empty1, empty2);
+    REQUIRE(verify_normal_acc_parity(empty_n, empty_t, H, std::make_shared<TruncatedLoss>(0.01)));
+
+    PinholeHomographyRefiner<UniformWeightVector, NormalAccumulator> out_n(x1, x2);
+    PinholeHomographyRefiner<UniformWeightVector, TestAccumulator> out_t(x1, x2);
+    REQUIRE(verify_normal_acc_parity(out_n, out_t, H, std::make_shared<TruncatedLoss>(1e-12)));
+
+    return true;
+}
+
 } // namespace test::homography
 
 using namespace test::homography;
@@ -368,5 +420,6 @@ std::vector<Test> register_optim_homography_test() {
     return {TEST(test_homography_normal_acc),          TEST(test_homography_jacobian),
             TEST(test_homography_refinement),          TEST(test_line_homography_normal_acc),
             TEST(test_line_homography_jacobian),       TEST(test_line_homography_refinement),
-            TEST(test_point_line_homography_jacobian), TEST(test_point_line_homography_refinement)};
+            TEST(test_point_line_homography_jacobian), TEST(test_point_line_homography_refinement),
+            TEST(test_homography_fastpath_loss_parity)};
 }

@@ -48,25 +48,17 @@ class GeneralizedAbsolutePoseRefiner : public RefinerBase<CameraPose, Accumulato
     }
 
     double compute_residual(Accumulator &acc, const CameraPose &pose) {
-        for (int k = 0; k < num_cams; ++k) {
+        for (size_t k = 0; k < num_cams; ++k) {
             if (x[k].size() == 0) {
                 continue;
             }
-            const Camera &camera = cameras[k];
-            CameraPose full_pose;
-            full_pose.q = quat_multiply(rig_poses[k].q, pose.q);
-            full_pose.t = rig_poses[k].rotate(pose.t) + rig_poses[k].t;
-            for (int i = 0; i < x[k].size(); ++i) {
-                const Eigen::Vector3d Z = full_pose.apply(X[k][i]);
-                // Note this assumes points that are behind the camera will stay behind the camera
-                // during the optimization
-                if (Z(2) < 0)
-                    continue;
-                Eigen::Vector2d xp;
-                camera.project(Z, &xp);
-                const Eigen::Vector2d res = xp - x[k][i];
-                acc.add_residual(res, weights[k][i]);
-            }
+            Image full_pose;
+            full_pose.pose.q = quat_multiply(rig_poses[k].q, pose.q);
+            full_pose.pose.t = rig_poses[k].rotate(pose.t) + rig_poses[k].t;
+            full_pose.camera = cameras[k];
+            AbsolutePoseRefiner<typename ResidualWeightVectors::value_type, Accumulator> cam_refiner(x[k], X[k], {},
+                                                                                                     weights[k]);
+            cam_refiner.compute_residual(acc, full_pose);
         }
         return acc.get_residual();
     }

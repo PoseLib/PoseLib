@@ -169,109 +169,229 @@ class GeneralizedPinholeRelativePoseRefiner : public RefinerBase<CameraPose, Acc
     }
 
     double compute_residual(Accumulator &acc, const CameraPose &pose) {
-        for (size_t match_k = 0; match_k < matches.size(); ++match_k) {
-            if (matches[match_k].x1.size() == 0) {
-                continue;
-            }
-            const PairwiseMatches &m = matches[match_k];
-            Eigen::Vector4d q1 = cam1_ext[m.cam_id1].q;
-            Eigen::Vector3d t1 = cam1_ext[m.cam_id1].t;
+        if constexpr (std::is_same_v<Accumulator, NormalAccumulator>) {
+            double res_sum = 0.0;
+            size_t count = 0;
+            detail::dispatch_robust_loss(acc.loss_fcn.get(), [&](const auto &loss_eval) {
+                for (size_t match_k = 0; match_k < matches.size(); ++match_k) {
+                    const PairwiseMatches &m = matches[match_k];
+                    const size_t n = m.x1.size();
+                    if (n == 0) {
+                        continue;
+                    }
+                    const Eigen::Vector4d &q1 = cam1_ext[m.cam_id1].q;
+                    const Eigen::Vector3d &t1 = cam1_ext[m.cam_id1].t;
+                    const Eigen::Vector4d &q2 = cam2_ext[m.cam_id2].q;
+                    const Eigen::Vector3d &t2 = cam2_ext[m.cam_id2].t;
 
-            Eigen::Vector4d q2 = cam2_ext[m.cam_id2].q;
-            Eigen::Vector3d t2 = cam2_ext[m.cam_id2].t;
+                    CameraPose relpose;
+                    // R0 = R2 * R * R1'
+                    relpose.q = quat_multiply(q2, quat_multiply(pose.q, quat_conj(q1)));
+                    // t0 = t2 + R2 * t - R2 * R * R1' * t1
+                    relpose.t = t2 + quat_rotate(q2, pose.t) - relpose.rotate(t1);
 
-            CameraPose relpose;
-            // R0 = R2 * R * R1'
-            relpose.q = quat_multiply(q2, quat_multiply(pose.q, quat_conj(q1)));
-            // t0 = t2 + R2 * t - R2 * R * R1' * t1
-            relpose.t = t2 + quat_rotate(q2, pose.t) - relpose.rotate(t1);
+                    Eigen::Matrix3d E;
+                    essential_from_R_t(relpose.R(), relpose.t, &E);
+                    const double e00 = E(0, 0), e01 = E(0, 1), e02 = E(0, 2);
+                    const double e10 = E(1, 0), e11 = E(1, 1), e12 = E(1, 2);
+                    const double e20 = E(2, 0), e21 = E(2, 1), e22 = E(2, 2);
+                    const auto &wk = weights[match_k];
 
-            Eigen::Matrix3d E;
-            essential_from_motion(relpose, &E);
+                    for (size_t k = 0; k < n; ++k) {
+                        const double x1_0 = m.x1[k](0), x1_1 = m.x1[k](1);
+                        const double x2_0 = m.x2[k](0), x2_1 = m.x2[k](1);
+                        const double Ex1_0 = e00 * x1_0 + e01 * x1_1 + e02;
+                        const double Ex1_1 = e10 * x1_0 + e11 * x1_1 + e12;
+                        const double Ex1_2 = e20 * x1_0 + e21 * x1_1 + e22;
+                        const double C = x2_0 * Ex1_0 + x2_1 * Ex1_1 + Ex1_2;
+                        const double Etx2_0 = e00 * x2_0 + e10 * x2_1 + e20;
+                        const double Etx2_1 = e01 * x2_0 + e11 * x2_1 + e21;
+                        const double nJc_sq = Ex1_0 * Ex1_0 + Ex1_1 * Ex1_1 + Etx2_0 * Etx2_0 + Etx2_1 * Etx2_1;
+                        res_sum += wk[k] * loss_eval.loss_ratio(C * C, nJc_sq);
+                    }
+                    count += n;
+                }
+            });
+            acc.add_residual_sum(res_sum, count);
+        } else {
+            for (size_t match_k = 0; match_k < matches.size(); ++match_k) {
+                if (matches[match_k].x1.size() == 0) {
+                    continue;
+                }
+                const PairwiseMatches &m = matches[match_k];
+                Eigen::Vector4d q1 = cam1_ext[m.cam_id1].q;
+                Eigen::Vector3d t1 = cam1_ext[m.cam_id1].t;
 
-            for (size_t k = 0; k < m.x1.size(); ++k) {
-                double C = m.x2[k].homogeneous().dot(E * m.x1[k].homogeneous());
+                Eigen::Vector4d q2 = cam2_ext[m.cam_id2].q;
+                Eigen::Vector3d t2 = cam2_ext[m.cam_id2].t;
 
-                // J_C is the Jacobian of the epipolar constraint w.r.t. the image points
-                Eigen::Vector4d J_C;
-                J_C << E.block<3, 2>(0, 0).transpose() * m.x2[k].homogeneous(),
-                    E.block<2, 3>(0, 0) * m.x1[k].homogeneous();
-                const double nJ_C = J_C.norm();
-                const double inv_nJ_C = 1.0 / nJ_C;
-                const double r = C * inv_nJ_C;
-                acc.add_residual(r, weights[match_k][k]);
+                CameraPose relpose;
+                // R0 = R2 * R * R1'
+                relpose.q = quat_multiply(q2, quat_multiply(pose.q, quat_conj(q1)));
+                // t0 = t2 + R2 * t - R2 * R * R1' * t1
+                relpose.t = t2 + quat_rotate(q2, pose.t) - relpose.rotate(t1);
+
+                Eigen::Matrix3d E;
+                essential_from_R_t(relpose.R(), relpose.t, &E);
+                const double e00 = E(0, 0), e01 = E(0, 1), e02 = E(0, 2);
+                const double e10 = E(1, 0), e11 = E(1, 1), e12 = E(1, 2);
+                const double e20 = E(2, 0), e21 = E(2, 1), e22 = E(2, 2);
+
+                for (size_t k = 0; k < m.x1.size(); ++k) {
+                    const double x1_0 = m.x1[k](0), x1_1 = m.x1[k](1);
+                    const double x2_0 = m.x2[k](0), x2_1 = m.x2[k](1);
+                    const double Ex1_0 = e00 * x1_0 + e01 * x1_1 + e02;
+                    const double Ex1_1 = e10 * x1_0 + e11 * x1_1 + e12;
+                    const double Ex1_2 = e20 * x1_0 + e21 * x1_1 + e22;
+                    const double C = x2_0 * Ex1_0 + x2_1 * Ex1_1 + Ex1_2;
+                    const double Etx2_0 = e00 * x2_0 + e10 * x2_1 + e20;
+                    const double Etx2_1 = e01 * x2_0 + e11 * x2_1 + e21;
+                    const double nJc_sq = Ex1_0 * Ex1_0 + Ex1_1 * Ex1_1 + Etx2_0 * Etx2_0 + Etx2_1 * Etx2_1;
+                    acc.add_residual(C / std::sqrt(nJc_sq), weights[match_k][k]);
+                }
             }
         }
         return acc.get_residual();
     }
 
     void compute_jacobian(Accumulator &acc, const CameraPose &pose) {
-        Eigen::Matrix3d R = pose.R();
-        for (size_t match_k = 0; match_k < matches.size(); ++match_k) {
-            const PairwiseMatches &m = matches[match_k];
+        const Eigen::Matrix3d R = pose.R();
 
-            // Cameras are
-            // [R1 t1]
-            // [R2 t2] * [R t; 0 1] = [R2*R t2+R2*t]
+        if constexpr (std::is_same_v<Accumulator, NormalAccumulator>) {
+            LocalNormalBlock<6> local;
+            detail::dispatch_robust_loss(acc.loss_fcn.get(), [&](const auto &loss_eval) {
+                for (size_t match_k = 0; match_k < matches.size(); ++match_k) {
+                    const PairwiseMatches &m = matches[match_k];
+                    const size_t n = m.x1.size();
+                    if (n == 0) {
+                        continue;
+                    }
 
-            // Relative pose is
-            // [R2*R*R1' t2+R2*t-R2*R*R1'*t1]
-            // Essential matrix is
-            // [t2]_x*R2*R*R1' + [R2*t]_x*R2*R*R1' - R2*R*R1'*[t1]_x
+                    const Eigen::Vector4d &q1 = cam1_ext[m.cam_id1].q;
+                    const Eigen::Matrix3d R1 = quat_to_rotmat(q1);
+                    const Eigen::Vector3d &t1 = cam1_ext[m.cam_id1].t;
 
-            Eigen::Vector4d q1 = cam1_ext[m.cam_id1].q;
-            Eigen::Matrix3d R1 = quat_to_rotmat(q1);
-            Eigen::Vector3d t1 = cam1_ext[m.cam_id1].t;
+                    const Eigen::Vector4d &q2 = cam2_ext[m.cam_id2].q;
+                    const Eigen::Matrix3d R2 = quat_to_rotmat(q2);
+                    const Eigen::Vector3d &t2 = cam2_ext[m.cam_id2].t;
 
-            Eigen::Vector4d q2 = cam2_ext[m.cam_id2].q;
-            Eigen::Matrix3d R2 = quat_to_rotmat(q2);
-            Eigen::Vector3d t2 = cam2_ext[m.cam_id2].t;
+                    CameraPose relpose;
+                    relpose.q = quat_multiply(q2, quat_multiply(pose.q, quat_conj(q1)));
+                    relpose.t = t2 + R2 * pose.t - relpose.rotate(t1);
+                    Eigen::Matrix3d E;
+                    essential_from_R_t(relpose.R(), relpose.t, &E);
 
-            CameraPose relpose;
-            relpose.q = quat_multiply(q2, quat_multiply(pose.q, quat_conj(q1)));
-            relpose.t = t2 + R2 * pose.t - relpose.rotate(t1);
-            Eigen::Matrix3d E;
-            essential_from_motion(relpose, &E);
+                    Eigen::Matrix<double, 9, 3> dR;
+                    Eigen::Matrix<double, 9, 3> dt;
+                    deriv_essential_wrt_pose(R1, t1, R2, t2, R, pose.t, dR, dt);
 
-            // TODO: Replace with something nice
-            Eigen::Matrix<double, 9, 3> dR;
-            Eigen::Matrix<double, 9, 3> dt;
-            deriv_essential_wrt_pose(R1, t1, R2, t2, R, pose.t, dR, dt);
+                    const double e00 = E(0, 0), e01 = E(0, 1), e02 = E(0, 2);
+                    const double e10 = E(1, 0), e11 = E(1, 1), e12 = E(1, 2);
+                    const double e20 = E(2, 0), e21 = E(2, 1), e22 = E(2, 2);
+                    const auto &wk = weights[match_k];
 
-            for (size_t k = 0; k < m.x1.size(); ++k) {
-                double C = m.x2[k].homogeneous().dot(E * m.x1[k].homogeneous());
+                    for (size_t k = 0; k < n; ++k) {
+                        const double x1_0 = m.x1[k](0), x1_1 = m.x1[k](1);
+                        const double x2_0 = m.x2[k](0), x2_1 = m.x2[k](1);
+                        const double Ex1_0 = e00 * x1_0 + e01 * x1_1 + e02;
+                        const double Ex1_1 = e10 * x1_0 + e11 * x1_1 + e12;
+                        const double Ex1_2 = e20 * x1_0 + e21 * x1_1 + e22;
+                        const double C = x2_0 * Ex1_0 + x2_1 * Ex1_1 + Ex1_2;
+                        const double Etx2_0 = e00 * x2_0 + e10 * x2_1 + e20;
+                        const double Etx2_1 = e01 * x2_0 + e11 * x2_1 + e21;
+                        const double nJc_sq = Ex1_0 * Ex1_0 + Ex1_1 * Ex1_1 + Etx2_0 * Etx2_0 + Etx2_1 * Etx2_1;
 
-                // J_C is the Jacobian of the epipolar constraint w.r.t. the image points
-                Eigen::Vector4d J_C;
-                J_C << E.block<3, 2>(0, 0).transpose() * m.x2[k].homogeneous(),
-                    E.block<2, 3>(0, 0) * m.x1[k].homogeneous();
-                const double nJ_C = J_C.norm();
-                const double inv_nJ_C = 1.0 / nJ_C;
-                const double r = C * inv_nJ_C;
+                        if (loss_eval.is_outlier_ratio(C * C, nJc_sq)) {
+                            continue;
+                        }
+                        const double inv_nJc_sq = 1.0 / nJc_sq;
+                        const double s = C * inv_nJc_sq;
+                        const double r2 = C * s;
+                        const double weight = wk[k] * loss_eval.weight(r2);
+                        if (weight == 0.0) {
+                            continue;
+                        }
 
-                // Compute weight from robust loss function (used in the IRLS)
-                const double weight = weights[match_k][k];
-                // Compute Jacobian of Sampson error w.r.t the fundamental/essential matrix (3x3)
-                Eigen::Matrix<double, 1, 9> dF;
-                dF << m.x1[k](0) * m.x2[k](0), m.x1[k](0) * m.x2[k](1), m.x1[k](0), m.x1[k](1) * m.x2[k](0),
-                    m.x1[k](1) * m.x2[k](1), m.x1[k](1), m.x2[k](0), m.x2[k](1), 1.0;
-                const double s = C * inv_nJ_C * inv_nJ_C;
-                dF(0) -= s * (J_C(2) * m.x1[k](0) + J_C(0) * m.x2[k](0));
-                dF(1) -= s * (J_C(3) * m.x1[k](0) + J_C(0) * m.x2[k](1));
-                dF(2) -= s * (J_C(0));
-                dF(3) -= s * (J_C(2) * m.x1[k](1) + J_C(1) * m.x2[k](0));
-                dF(4) -= s * (J_C(3) * m.x1[k](1) + J_C(1) * m.x2[k](1));
-                dF(5) -= s * (J_C(1));
-                dF(6) -= s * (J_C(2));
-                dF(7) -= s * (J_C(3));
-                dF *= inv_nJ_C;
+                        Eigen::Matrix<double, 1, 9> dF;
+                        dF(0) = x1_0 * x2_0 - s * (Ex1_0 * x1_0 + Etx2_0 * x2_0);
+                        dF(1) = x1_0 * x2_1 - s * (Ex1_1 * x1_0 + Etx2_0 * x2_1);
+                        dF(2) = x1_0 - s * Etx2_0;
+                        dF(3) = x1_1 * x2_0 - s * (Ex1_0 * x1_1 + Etx2_1 * x2_0);
+                        dF(4) = x1_1 * x2_1 - s * (Ex1_1 * x1_1 + Etx2_1 * x2_1);
+                        dF(5) = x1_1 - s * Etx2_1;
+                        dF(6) = x2_0 - s * Ex1_0;
+                        dF(7) = x2_1 - s * Ex1_1;
+                        dF(8) = 1.0;
 
-                // and then w.r.t. the pose parameters
-                Eigen::Matrix<double, 1, 6> J;
-                J.block<1, 3>(0, 0) = dF * dR;
-                J.block<1, 3>(0, 3) = dF * dt;
+                        const Eigen::Matrix<double, 1, 3> j_rot = dF * dR;
+                        const Eigen::Matrix<double, 1, 3> j_trans = dF * dt;
+                        const double J_raw[6] = {j_rot(0), j_rot(1), j_rot(2), j_trans(0), j_trans(1), j_trans(2)};
+                        local.add_1d_scaled(J_raw, weight * inv_nJc_sq, weight * s);
+                    }
+                }
+            });
+            local.flush_to(acc);
+        } else {
+            for (size_t match_k = 0; match_k < matches.size(); ++match_k) {
+                const PairwiseMatches &m = matches[match_k];
+                if (m.x1.size() == 0) {
+                    continue;
+                }
 
-                acc.add_jacobian(r, J, weight);
+                Eigen::Vector4d q1 = cam1_ext[m.cam_id1].q;
+                Eigen::Matrix3d R1 = quat_to_rotmat(q1);
+                Eigen::Vector3d t1 = cam1_ext[m.cam_id1].t;
+
+                Eigen::Vector4d q2 = cam2_ext[m.cam_id2].q;
+                Eigen::Matrix3d R2 = quat_to_rotmat(q2);
+                Eigen::Vector3d t2 = cam2_ext[m.cam_id2].t;
+
+                CameraPose relpose;
+                relpose.q = quat_multiply(q2, quat_multiply(pose.q, quat_conj(q1)));
+                relpose.t = t2 + R2 * pose.t - relpose.rotate(t1);
+                Eigen::Matrix3d E;
+                essential_from_R_t(relpose.R(), relpose.t, &E);
+
+                Eigen::Matrix<double, 9, 3> dR;
+                Eigen::Matrix<double, 9, 3> dt;
+                deriv_essential_wrt_pose(R1, t1, R2, t2, R, pose.t, dR, dt);
+
+                const double e00 = E(0, 0), e01 = E(0, 1), e02 = E(0, 2);
+                const double e10 = E(1, 0), e11 = E(1, 1), e12 = E(1, 2);
+                const double e20 = E(2, 0), e21 = E(2, 1), e22 = E(2, 2);
+
+                for (size_t k = 0; k < m.x1.size(); ++k) {
+                    const double x1_0 = m.x1[k](0), x1_1 = m.x1[k](1);
+                    const double x2_0 = m.x2[k](0), x2_1 = m.x2[k](1);
+                    const double Ex1_0 = e00 * x1_0 + e01 * x1_1 + e02;
+                    const double Ex1_1 = e10 * x1_0 + e11 * x1_1 + e12;
+                    const double Ex1_2 = e20 * x1_0 + e21 * x1_1 + e22;
+                    const double C = x2_0 * Ex1_0 + x2_1 * Ex1_1 + Ex1_2;
+                    const double Etx2_0 = e00 * x2_0 + e10 * x2_1 + e20;
+                    const double Etx2_1 = e01 * x2_0 + e11 * x2_1 + e21;
+                    const double nJc_sq = Ex1_0 * Ex1_0 + Ex1_1 * Ex1_1 + Etx2_0 * Etx2_0 + Etx2_1 * Etx2_1;
+                    const double inv_nJ_C = 1.0 / std::sqrt(nJc_sq);
+                    const double r = C * inv_nJ_C;
+                    const double s = r * inv_nJ_C;
+
+                    Eigen::Matrix<double, 1, 9> dF;
+                    dF(0) = x1_0 * x2_0 - s * (Ex1_0 * x1_0 + Etx2_0 * x2_0);
+                    dF(1) = x1_0 * x2_1 - s * (Ex1_1 * x1_0 + Etx2_0 * x2_1);
+                    dF(2) = x1_0 - s * Etx2_0;
+                    dF(3) = x1_1 * x2_0 - s * (Ex1_0 * x1_1 + Etx2_1 * x2_0);
+                    dF(4) = x1_1 * x2_1 - s * (Ex1_1 * x1_1 + Etx2_1 * x2_1);
+                    dF(5) = x1_1 - s * Etx2_1;
+                    dF(6) = x2_0 - s * Ex1_0;
+                    dF(7) = x2_1 - s * Ex1_1;
+                    dF(8) = 1.0;
+                    dF *= inv_nJ_C;
+
+                    Eigen::Matrix<double, 1, 6> J;
+                    J.block<1, 3>(0, 0) = dF * dR;
+                    J.block<1, 3>(0, 3) = dF * dt;
+
+                    acc.add_jacobian(r, J, weights[match_k][k]);
+                }
             }
         }
     }

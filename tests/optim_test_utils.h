@@ -34,6 +34,7 @@
 #include <PoseLib/robust/robust_loss.h>
 #include <PoseLib/types.h>
 #include <algorithm>
+#include <cmath>
 
 #ifndef POSELIB_OPTIM_TEST_UTILS_H_
 #define POSELIB_OPTIM_TEST_UTILS_H_
@@ -233,6 +234,103 @@ inline Eigen::Vector2d image_sample(const Camera &cam, size_t idx, size_t count,
     const double u = std::clamp((static_cast<double>(col) + 0.5 + jitter(0)) / static_cast<double>(cols), 0.2, 0.8);
     const double v = std::clamp((static_cast<double>(row) + 0.5 + jitter(1)) / static_cast<double>(rows), 0.2, 0.8);
     return Eigen::Vector2d(u * cam.width, v * cam.height);
+}
+
+// Custom RobustLoss subclasses for verifying fallback dispatch in NormalAccumulator fast paths.
+class CustomSquaredSqrtLoss : public RobustLoss {
+  public:
+    explicit CustomSquaredSqrtLoss(double scale) : s_(scale * scale) {}
+    double loss(double r2) const override { return s_ * (std::sqrt(1.0 + r2 / s_) - 1.0); }
+    double weight(double r2) const override { return 0.5 / std::sqrt(1.0 + r2 / s_); }
+
+  private:
+    double s_;
+};
+
+class DerivedTruncatedLoss : public TruncatedLoss {
+  public:
+    explicit DerivedTruncatedLoss(double thr) : TruncatedLoss(thr), factor_(0.5) {}
+    double loss(double r2) const override { return factor_ * TruncatedLoss::loss(r2); }
+    double weight(double r2) const override { return factor_ * TruncatedLoss::weight(r2); }
+
+  private:
+    double factor_;
+};
+
+inline std::vector<std::shared_ptr<RobustLoss>> make_all_test_losses(double scale) {
+    return {
+        std::make_shared<TrivialLoss>(),
+        std::make_shared<TruncatedLoss>(scale),
+        std::make_shared<TruncatedLossLeZach>(scale),
+        std::make_shared<HuberLoss>(scale),
+        std::make_shared<CauchyLoss>(scale),
+        std::make_shared<TruncatedCauchyLoss>(scale),
+        std::make_shared<CustomSquaredSqrtLoss>(scale),
+        std::make_shared<DerivedTruncatedLoss>(scale),
+    };
+}
+
+// Compare NormalAccumulator compute_residual/compute_jacobian against textbook per-residual
+// summation from TestAccumulator for the exact same refiner and loss function.
+template <typename NormalRefiner, typename TestRefiner, typename Model>
+bool verify_normal_acc_parity(NormalRefiner &normal_refiner, TestRefiner &test_refiner, const Model &model,
+                              const std::shared_ptr<RobustLoss> &loss_fcn, double tol = 1e-10) {
+    const int nparams = static_cast<int>(normal_refiner.num_params);
+
+    NormalAccumulator normal_acc;
+    normal_acc.initialize(nparams, loss_fcn);
+    normal_acc.reset_residual();
+    const double res_normal = normal_refiner.compute_residual(normal_acc, model);
+    normal_acc.reset_jacobian();
+    normal_refiner.compute_jacobian(normal_acc, model);
+
+    TestAccumulator test_acc;
+    test_acc.reset_jacobian();
+    test_refiner.compute_jacobian(test_acc, model);
+
+    double ref_res_sum = 0.0;
+    Eigen::MatrixXd ref_JtJ = Eigen::MatrixXd::Zero(nparams, nparams);
+    Eigen::VectorXd ref_Jtr = Eigen::VectorXd::Zero(nparams);
+    size_t ref_jac_count = 0;
+
+    for (size_t k = 0; k < test_acc.rs.size(); ++k) {
+        const double r2 = test_acc.rs[k].squaredNorm();
+        const double wk = test_acc.weights[k];
+        ref_res_sum += wk * loss_fcn->loss(r2);
+        const double w = wk * loss_fcn->weight(r2);
+        if (w == 0.0) {
+            continue;
+        }
+        ref_JtJ += w * (test_acc.Js[k].transpose() * test_acc.Js[k]);
+        ref_Jtr += w * (test_acc.Js[k].transpose() * test_acc.rs[k]);
+        ++ref_jac_count;
+    }
+    const double ref_res = ref_res_sum / std::max(1.0, static_cast<double>(test_acc.rs.size()));
+
+    const double res_err = std::abs(res_normal - ref_res) / std::max(1.0, std::abs(ref_res));
+    if (!std::isfinite(res_err) || res_err > tol) {
+        std::cout << "Parity residual mismatch: normal=" << res_normal << " ref=" << ref_res << " err=" << res_err
+                  << "\n";
+        return false;
+    }
+    if (normal_acc.residual_count != ref_jac_count) {
+        std::cout << "Parity residual_count mismatch: normal=" << normal_acc.residual_count << " ref=" << ref_jac_count
+                  << "\n";
+        return false;
+    }
+    const double jtr_err = (normal_acc.Jtr - ref_Jtr).norm() / std::max(1.0, ref_Jtr.norm());
+    if (!std::isfinite(jtr_err) || jtr_err > tol) {
+        std::cout << "Parity Jtr mismatch: err=" << jtr_err << "\n";
+        return false;
+    }
+    Eigen::MatrixXd normal_lower = normal_acc.JtJ.template triangularView<Eigen::Lower>();
+    Eigen::MatrixXd ref_lower = ref_JtJ.template triangularView<Eigen::Lower>();
+    const double jtj_err = (normal_lower - ref_lower).norm() / std::max(1.0, ref_lower.norm());
+    if (!std::isfinite(jtj_err) || jtj_err > tol) {
+        std::cout << "Parity JtJ mismatch: err=" << jtj_err << "\n";
+        return false;
+    }
+    return true;
 }
 
 #endif

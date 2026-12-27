@@ -549,6 +549,98 @@ bool test_tangent_sampson_shared_camera_relative_pose_refinement() {
     return true;
 }
 
+bool test_relative_pose_fastpath_loss_parity() {
+    const size_t N = 40;
+    std::string camera1_str = "0 SIMPLE_PINHOLE 1 1 1.2 0.0 0.0";
+    std::string camera2_str = "0 SIMPLE_PINHOLE 1 1 0.85 0.0 0.0";
+    Camera cam1, cam2;
+    cam1.initialize_from_txt(camera1_str);
+    cam2.initialize_from_txt(camera2_str);
+
+    CameraPose pose;
+    std::vector<Eigen::Vector2d> x1, x2;
+    setup_scene(N, pose, x1, x2, cam1, cam2, "relative_fastpath_parity");
+
+    // Add a mix of small inlier noise and gross outliers so every loss branch is exercised.
+    test_rng::Rng rng = test_rng::make_rng("relative_fastpath_parity_noise");
+    std::vector<double> weights(N, 1.0);
+    for (size_t i = 0; i < N; ++i) {
+        const double noise_scale = (i % 4 == 0) ? 0.2 : 0.002;
+        x1[i] += test_rng::symmetric_vec2(rng, noise_scale);
+        x2[i] += test_rng::symmetric_vec2(rng, noise_scale);
+        weights[i] = (i % 7 == 0) ? 0.0 : (0.5 + 0.25 * static_cast<double>(i % 5));
+    }
+
+    const auto losses = make_all_test_losses(0.01);
+    const ImagePair shared_pair(pose, cam1, cam1);
+    const ImagePair varying_pair(pose, cam1, cam2);
+
+    std::vector<Eigen::Vector3d> d1, d2;
+    std::vector<Eigen::Matrix<double, 3, 2>> M1, M2;
+    cam1.unproject_with_jac(x1, &d1, &M1);
+    cam2.unproject_with_jac(x2, &d2, &M2);
+
+    for (const auto &loss : losses) {
+        // PinholeRelativePoseRefiner (uniform & weighted)
+        {
+            PinholeRelativePoseRefiner<UniformWeightVector, NormalAccumulator> ref_n(x1, x2);
+            PinholeRelativePoseRefiner<UniformWeightVector, TestAccumulator> ref_t(x1, x2);
+            REQUIRE(verify_normal_acc_parity(ref_n, ref_t, pose, loss));
+        }
+        {
+            PinholeRelativePoseRefiner<std::vector<double>, NormalAccumulator> ref_n(x1, x2, weights);
+            PinholeRelativePoseRefiner<std::vector<double>, TestAccumulator> ref_t(x1, x2, weights);
+            REQUIRE(verify_normal_acc_parity(ref_n, ref_t, pose, loss));
+        }
+        // FixCameraRelativePoseRefiner
+        {
+            FixCameraRelativePoseRefiner<std::vector<double>, NormalAccumulator> ref_n(d1, d2, M1, M2, weights);
+            FixCameraRelativePoseRefiner<std::vector<double>, TestAccumulator> ref_t(d1, d2, M1, M2, weights);
+            REQUIRE(verify_normal_acc_parity(ref_n, ref_t, pose, loss));
+        }
+        // SharedFocalRelativePoseRefiner
+        {
+            SharedFocalRelativePoseRefiner<std::vector<double>, NormalAccumulator> ref_n(x1, x2, weights);
+            SharedFocalRelativePoseRefiner<std::vector<double>, TestAccumulator> ref_t(x1, x2, weights);
+            REQUIRE(verify_normal_acc_parity(ref_n, ref_t, shared_pair, loss));
+        }
+        // VaryingFocalRelativePoseRefiner
+        {
+            VaryingFocalRelativePoseRefiner<std::vector<double>, NormalAccumulator> ref_n(x1, x2, weights);
+            VaryingFocalRelativePoseRefiner<std::vector<double>, TestAccumulator> ref_t(x1, x2, weights);
+            REQUIRE(verify_normal_acc_parity(ref_n, ref_t, varying_pair, loss));
+        }
+    }
+
+    // Edge cases: empty correspondences and all-outlier truncated loss
+    {
+        std::vector<Point2D> empty1, empty2;
+        PinholeRelativePoseRefiner<UniformWeightVector, NormalAccumulator> ref_n(empty1, empty2);
+        PinholeRelativePoseRefiner<UniformWeightVector, TestAccumulator> ref_t(empty1, empty2);
+        for (const auto &loss : losses) {
+            REQUIRE(verify_normal_acc_parity(ref_n, ref_t, pose, loss));
+        }
+    }
+    {
+        auto tiny_trunc = std::make_shared<TruncatedLoss>(1e-12);
+        PinholeRelativePoseRefiner<UniformWeightVector, NormalAccumulator> ref_n(x1, x2);
+        PinholeRelativePoseRefiner<UniformWeightVector, TestAccumulator> ref_t(x1, x2);
+        REQUIRE(verify_normal_acc_parity(ref_n, ref_t, pose, tiny_trunc));
+    }
+
+    // HuberLoss boundary check right at r == thr
+    {
+        const double thr = 0.25;
+        HuberLoss huber(thr);
+        REQUIRE_SMALL(std::abs(huber.loss(thr * thr) - thr * thr), 1e-15);
+        REQUIRE_SMALL(std::abs(huber.weight(thr * thr) - 1.0), 1e-15);
+        REQUIRE_SMALL(std::abs(huber.loss(4.0 * thr * thr) - 3.0 * thr * thr), 1e-15);
+        REQUIRE_SMALL(std::abs(huber.weight(4.0 * thr * thr) - 0.5), 1e-15);
+    }
+
+    return true;
+}
+
 } // namespace test::relative
 
 using namespace test::relative;
@@ -566,5 +658,6 @@ std::vector<Test> register_optim_relative_test() {
             TEST(test_tangent_sampson_fix_camera_relative_pose_refinement),
             TEST(test_tangent_sampson_camera_relative_pose_jacobian),
             TEST(test_tangent_sampson_camera_relative_pose_refinement),
-            TEST(test_tangent_sampson_shared_camera_relative_pose_refinement)};
+            TEST(test_tangent_sampson_shared_camera_relative_pose_refinement),
+            TEST(test_relative_pose_fastpath_loss_parity)};
 }

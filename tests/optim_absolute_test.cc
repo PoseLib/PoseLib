@@ -670,6 +670,88 @@ bool test_1d_radial_absolute_pose_cameras_refinement() {
     return true;
 }
 
+bool test_absolute_pose_fastpath_loss_parity() {
+    const size_t N = 40;
+    const std::vector<std::string> cam_strs = {
+        "0 SIMPLE_PINHOLE 1 1 1.2 0.05 -0.03",
+        "0 PINHOLE 1 1 1.2 1.15 0.05 -0.03",
+        "0 SIMPLE_RADIAL 1 1 1.2 0.05 -0.03 -0.04",
+        "0 RADIAL 1 1 1.2 0.05 -0.03 -0.04 0.008",
+        "0 OPENCV 1 1 1.2 1.15 0.05 -0.03 -0.04 0.008 0.001 -0.001",
+    };
+
+    const auto losses = make_all_test_losses(0.02);
+
+    for (size_t cidx = 0; cidx < cam_strs.size(); ++cidx) {
+        Camera camera;
+        camera.initialize_from_txt(cam_strs[cidx]);
+        CameraPose pose;
+        std::vector<Eigen::Vector2d> x;
+        std::vector<Eigen::Vector3d> X;
+        std::vector<double> weights;
+        setup_scene(N, pose, x, X, camera, weights, "absolute_fastpath_parity", cidx);
+
+        test_rng::Rng rng = test_rng::make_rng("absolute_fastpath_parity_noise", cidx);
+        for (size_t i = 0; i < N; ++i) {
+            const double noise_scale = (i % 4 == 0) ? 0.25 : 0.002;
+            x[i] += test_rng::symmetric_vec2(rng, noise_scale);
+            if (i % 7 == 0) {
+                weights[i] = 0.0;
+            }
+        }
+        // Place one point behind the camera to exercise the Z(2) < 0 guard.
+        X[N - 1] = pose.apply_inverse(Eigen::Vector3d(0.1, -0.1, -1.5));
+
+        const Image img(pose, camera);
+        for (const auto &loss : losses) {
+            AbsolutePoseRefiner<UniformWeightVector, NormalAccumulator> ref_n(x, X);
+            AbsolutePoseRefiner<UniformWeightVector, TestAccumulator> ref_t(x, X);
+            REQUIRE(verify_normal_acc_parity(ref_n, ref_t, img, loss));
+
+            AbsolutePoseRefiner<std::vector<double>, NormalAccumulator> ref_wn(x, X, {}, weights);
+            AbsolutePoseRefiner<std::vector<double>, TestAccumulator> ref_wt(x, X, {}, weights);
+            REQUIRE(verify_normal_acc_parity(ref_wn, ref_wt, img, loss));
+        }
+    }
+
+    // NullCameraModel + PinholeAbsolutePoseRefiner + empty & all-outlier edge cases
+    {
+        Camera null_cam;
+        null_cam.model_id = NullCameraModel::model_id;
+        CameraPose pose;
+        std::vector<Eigen::Vector2d> x;
+        std::vector<Eigen::Vector3d> X;
+        std::vector<double> weights;
+        setup_scene(N, pose, x, X, null_cam, weights, "absolute_fastpath_parity_null", 0);
+        test_rng::Rng rng = test_rng::make_rng("absolute_fastpath_parity_null_noise");
+        for (size_t i = 0; i < N; ++i) {
+            x[i] += test_rng::symmetric_vec2(rng, (i % 4 == 0) ? 0.25 : 0.002);
+        }
+        const Image img(pose, null_cam);
+        for (const auto &loss : losses) {
+            AbsolutePoseRefiner<std::vector<double>, NormalAccumulator> ref_n(x, X, {}, weights);
+            AbsolutePoseRefiner<std::vector<double>, TestAccumulator> ref_t(x, X, {}, weights);
+            REQUIRE(verify_normal_acc_parity(ref_n, ref_t, img, loss));
+
+            PinholeAbsolutePoseRefiner<std::vector<double>, NormalAccumulator> pref_n(x, X, weights);
+            PinholeAbsolutePoseRefiner<std::vector<double>, TestAccumulator> pref_t(x, X, weights);
+            REQUIRE(verify_normal_acc_parity(pref_n, pref_t, pose, loss));
+        }
+
+        std::vector<Point2D> empty_x;
+        std::vector<Point3D> empty_X;
+        AbsolutePoseRefiner<UniformWeightVector, NormalAccumulator> empty_n(empty_x, empty_X);
+        AbsolutePoseRefiner<UniformWeightVector, TestAccumulator> empty_t(empty_x, empty_X);
+        REQUIRE(verify_normal_acc_parity(empty_n, empty_t, img, std::make_shared<TruncatedLoss>(0.02)));
+
+        AbsolutePoseRefiner<UniformWeightVector, NormalAccumulator> out_n(x, X);
+        AbsolutePoseRefiner<UniformWeightVector, TestAccumulator> out_t(x, X);
+        REQUIRE(verify_normal_acc_parity(out_n, out_t, img, std::make_shared<TruncatedLoss>(1e-12)));
+    }
+
+    return true;
+}
+
 } // namespace test::absolute
 
 using namespace test::absolute;
@@ -678,6 +760,7 @@ std::vector<Test> register_optim_absolute_test() {
             TEST(test_absolute_pose_normal_acc), TEST(test_absolute_pose_jacobian),
             TEST(test_absolute_pose_jacobian_cameras), TEST(test_absolute_pose_refinement),
             TEST(test_absolute_pose_weighted_refinement), TEST(test_absolute_pose_cameras_refinement),
+            TEST(test_absolute_pose_fastpath_loss_parity),
             // Lines
             TEST(test_line_absolute_pose_normal_acc), TEST(test_line_absolute_pose_jacobian),
             TEST(test_line_absolute_pose_refinement),
