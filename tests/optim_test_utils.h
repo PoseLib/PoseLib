@@ -34,6 +34,7 @@
 #include <PoseLib/robust/robust_loss.h>
 #include <PoseLib/types.h>
 #include <algorithm>
+#include <cmath>
 
 #ifndef POSELIB_OPTIM_TEST_UTILS_H_
 #define POSELIB_OPTIM_TEST_UTILS_H_
@@ -307,7 +308,7 @@ bool verify_normal_acc_parity(NormalRefiner &normal_refiner, TestRefiner &test_r
     const double ref_res = ref_res_sum / std::max(1.0, static_cast<double>(test_acc.rs.size()));
 
     const double res_err = std::abs(res_normal - ref_res) / std::max(1.0, std::abs(ref_res));
-    if (res_err > tol) {
+    if (!std::isfinite(res_err) || res_err > tol) {
         std::cout << "Parity residual mismatch: normal=" << res_normal << " ref=" << ref_res << " err=" << res_err
                   << "\n";
         return false;
@@ -318,14 +319,14 @@ bool verify_normal_acc_parity(NormalRefiner &normal_refiner, TestRefiner &test_r
         return false;
     }
     const double jtr_err = (normal_acc.Jtr - ref_Jtr).norm() / std::max(1.0, ref_Jtr.norm());
-    if (jtr_err > tol) {
+    if (!std::isfinite(jtr_err) || jtr_err > tol) {
         std::cout << "Parity Jtr mismatch: err=" << jtr_err << "\n";
         return false;
     }
     Eigen::MatrixXd normal_lower = normal_acc.JtJ.template triangularView<Eigen::Lower>();
     Eigen::MatrixXd ref_lower = ref_JtJ.template triangularView<Eigen::Lower>();
     const double jtj_err = (normal_lower - ref_lower).norm() / std::max(1.0, ref_lower.norm());
-    if (jtj_err > tol) {
+    if (!std::isfinite(jtj_err) || jtj_err > tol) {
         std::cout << "Parity JtJ mismatch: err=" << jtj_err << "\n";
         return false;
     }

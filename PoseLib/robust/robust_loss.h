@@ -40,12 +40,9 @@ namespace poselib {
 
 class RobustLoss {
   public:
-    enum class LossKind { CUSTOM, TRIVIAL, TRUNCATED, TRUNCATED_LE_ZACH, HUBER, CAUCHY, TRUNCATED_CAUCHY };
-
     virtual ~RobustLoss() {};
     virtual double loss(double r2) const = 0;
     virtual double weight(double r2) const = 0;
-    virtual LossKind loss_kind() const { return LossKind::CUSTOM; }
 
     static std::shared_ptr<RobustLoss> factory(const BundleOptions &opt);
     static std::shared_ptr<RobustLoss> factory(const BundleOptions &opt, double custom_scale);
@@ -58,7 +55,6 @@ class TrivialLoss : public RobustLoss {
     TrivialLoss() {}
     double loss(double r2) const override { return r2; }
     double weight(double r2) const override { return 1.0; }
-    LossKind loss_kind() const override { return LossKind::TRIVIAL; }
 };
 
 class TruncatedLoss : public RobustLoss {
@@ -66,7 +62,6 @@ class TruncatedLoss : public RobustLoss {
     TruncatedLoss(double threshold) : squared_thr(threshold * threshold) {}
     double loss(double r2) const override { return std::min(r2, squared_thr); }
     double weight(double r2) const override { return (r2 < squared_thr) ? 1.0 : 0.0; }
-    LossKind loss_kind() const override { return LossKind::TRUNCATED; }
     double squared_threshold() const { return squared_thr; }
 
   private:
@@ -95,8 +90,6 @@ class TruncatedLossLeZach : public RobustLoss {
             return (zstar - zbar) / rho;
         }
     }
-    LossKind loss_kind() const override { return LossKind::TRUNCATED_LE_ZACH; }
-    double squared_threshold() const { return squared_thr; }
 
   private:
     const double squared_thr;
@@ -125,7 +118,6 @@ class HuberLoss : public RobustLoss {
             return thr / std::sqrt(r2);
         }
     }
-    LossKind loss_kind() const override { return LossKind::HUBER; }
     double threshold() const { return thr; }
     double squared_threshold() const { return sq_thr; }
 
@@ -140,7 +132,6 @@ class CauchyLoss : public RobustLoss {
     double weight(double r2) const override {
         return std::max(std::numeric_limits<double>::min(), 1.0 / (1.0 + r2 * inv_sq_thr));
     }
-    LossKind loss_kind() const override { return LossKind::CAUCHY; }
     double squared_threshold() const { return sq_thr; }
     double inv_squared_threshold() const { return inv_sq_thr; }
 
@@ -165,7 +156,6 @@ class TruncatedCauchyLoss : public RobustLoss {
         }
         return std::max(std::numeric_limits<double>::min(), 1.0 / (1.0 + r2 * inv_sq_thr));
     }
-    LossKind loss_kind() const override { return LossKind::TRUNCATED_CAUCHY; }
     double squared_threshold() const { return sq_thr; }
     double inv_squared_threshold() const { return inv_sq_thr; }
     double max_loss_val() const { return max_loss; }
@@ -247,52 +237,29 @@ struct VirtualLossEval {
     inline bool is_outlier_ratio(double, double) const { return false; }
 };
 
-inline RobustLoss::LossKind exact_loss_kind(const RobustLoss *loss) {
+template <typename Fn> inline decltype(auto) dispatch_robust_loss(const RobustLoss *loss, Fn &&fn) {
     if (loss == nullptr) {
-        return RobustLoss::LossKind::TRIVIAL;
+        return fn(TrivialLossEval{});
     }
 #if defined(__cpp_rtti) || defined(__GXX_RTTI) || defined(_CPPRTTI)
     const std::type_info &ti = typeid(*loss);
     if (ti == typeid(TrivialLoss)) {
-        return RobustLoss::LossKind::TRIVIAL;
-    } else if (ti == typeid(TruncatedLoss)) {
-        return RobustLoss::LossKind::TRUNCATED;
-    } else if (ti == typeid(CauchyLoss)) {
-        return RobustLoss::LossKind::CAUCHY;
-    } else if (ti == typeid(HuberLoss)) {
-        return RobustLoss::LossKind::HUBER;
-    } else if (ti == typeid(TruncatedCauchyLoss)) {
-        return RobustLoss::LossKind::TRUNCATED_CAUCHY;
-    }
-    return RobustLoss::LossKind::CUSTOM;
-#else
-    return loss->loss_kind();
-#endif
-}
-
-template <typename Fn> inline decltype(auto) dispatch_robust_loss(const RobustLoss *loss, Fn &&fn) {
-    switch (exact_loss_kind(loss)) {
-    case RobustLoss::LossKind::TRIVIAL:
         return fn(TrivialLossEval{});
-    case RobustLoss::LossKind::TRUNCATED: {
+    } else if (ti == typeid(TruncatedLoss)) {
         const auto *l = static_cast<const TruncatedLoss *>(loss);
         return fn(TruncatedLossEval{l->squared_threshold()});
-    }
-    case RobustLoss::LossKind::CAUCHY: {
+    } else if (ti == typeid(CauchyLoss)) {
         const auto *l = static_cast<const CauchyLoss *>(loss);
         return fn(CauchyLossEval{l->squared_threshold(), l->inv_squared_threshold()});
-    }
-    case RobustLoss::LossKind::HUBER: {
+    } else if (ti == typeid(HuberLoss)) {
         const auto *l = static_cast<const HuberLoss *>(loss);
         return fn(HuberLossEval{l->threshold(), l->squared_threshold()});
-    }
-    case RobustLoss::LossKind::TRUNCATED_CAUCHY: {
+    } else if (ti == typeid(TruncatedCauchyLoss)) {
         const auto *l = static_cast<const TruncatedCauchyLoss *>(loss);
         return fn(TruncatedCauchyLossEval{l->squared_threshold(), l->inv_squared_threshold(), l->max_loss_val()});
     }
-    default:
-        return fn(VirtualLossEval{loss});
-    }
+#endif
+    return fn(VirtualLossEval{loss});
 }
 
 } // namespace detail
