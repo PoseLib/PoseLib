@@ -76,40 +76,44 @@ inline void deriv_essential_wrt_rotation(const Eigen::Matrix3d &E, Eigen::Matrix
 // Returns the Sampson residual r and the 1x9 Jacobian dF
 inline double compute_sampson_jacobian(const Eigen::Vector2d &x1, const Eigen::Vector2d &x2, const Eigen::Matrix3d &F,
                                        Eigen::Matrix<double, 1, 9> &dF) {
-    const Eigen::Vector3d x1h = x1.homogeneous();
-    const Eigen::Vector3d x2h = x2.homogeneous();
+    const double x1_0 = x1(0), x1_1 = x1(1);
+    const double x2_0 = x2(0), x2_1 = x2(1);
+    const double Fx1_0 = F(0, 0) * x1_0 + F(0, 1) * x1_1 + F(0, 2);
+    const double Fx1_1 = F(1, 0) * x1_0 + F(1, 1) * x1_1 + F(1, 2);
+    const double Fx1_2 = F(2, 0) * x1_0 + F(2, 1) * x1_1 + F(2, 2);
+    const double C = x2_0 * Fx1_0 + x2_1 * Fx1_1 + Fx1_2;
+    const double Ftx2_0 = F(0, 0) * x2_0 + F(1, 0) * x2_1 + F(2, 0);
+    const double Ftx2_1 = F(0, 1) * x2_0 + F(1, 1) * x2_1 + F(2, 1);
 
-    double C = x2h.dot(F * x1h);
-
-    // J_C is the Jacobian of the epipolar constraint w.r.t. the image points
-    Eigen::Vector4d J_C;
-    J_C << F.block<3, 2>(0, 0).transpose() * x2h, F.block<2, 3>(0, 0) * x1h;
-    const double nJ_C = J_C.norm();
-    const double inv_nJ_C = 1.0 / nJ_C;
+    const double nJc_sq = Fx1_0 * Fx1_0 + Fx1_1 * Fx1_1 + Ftx2_0 * Ftx2_0 + Ftx2_1 * Ftx2_1;
+    const double inv_nJ_C = 1.0 / std::sqrt(nJc_sq);
     const double r = C * inv_nJ_C;
+    const double s = r * inv_nJ_C;
 
-    // Compute Jacobian of Sampson error w.r.t the matrix (3x3)
-    dF << x1(0) * x2(0), x1(0) * x2(1), x1(0), x1(1) * x2(0), x1(1) * x2(1), x1(1), x2(0), x2(1), 1.0;
-    const double s = C * inv_nJ_C * inv_nJ_C;
-    dF(0) -= s * (J_C(2) * x1(0) + J_C(0) * x2(0));
-    dF(1) -= s * (J_C(3) * x1(0) + J_C(0) * x2(1));
-    dF(2) -= s * (J_C(0));
-    dF(3) -= s * (J_C(2) * x1(1) + J_C(1) * x2(0));
-    dF(4) -= s * (J_C(3) * x1(1) + J_C(1) * x2(1));
-    dF(5) -= s * (J_C(1));
-    dF(6) -= s * (J_C(2));
-    dF(7) -= s * (J_C(3));
-    dF *= inv_nJ_C;
+    dF(0) = (x1_0 * x2_0 - s * (Fx1_0 * x1_0 + Ftx2_0 * x2_0)) * inv_nJ_C;
+    dF(1) = (x1_0 * x2_1 - s * (Fx1_1 * x1_0 + Ftx2_0 * x2_1)) * inv_nJ_C;
+    dF(2) = (x1_0 - s * Ftx2_0) * inv_nJ_C;
+    dF(3) = (x1_1 * x2_0 - s * (Fx1_0 * x1_1 + Ftx2_1 * x2_0)) * inv_nJ_C;
+    dF(4) = (x1_1 * x2_1 - s * (Fx1_1 * x1_1 + Ftx2_1 * x2_1)) * inv_nJ_C;
+    dF(5) = (x1_1 - s * Ftx2_1) * inv_nJ_C;
+    dF(6) = (x2_0 - s * Fx1_0) * inv_nJ_C;
+    dF(7) = (x2_1 - s * Fx1_1) * inv_nJ_C;
+    dF(8) = inv_nJ_C;
 
     return r;
 }
 
 // Helper: compute Sampson residual for a single correspondence
 inline double compute_sampson_residual(const Eigen::Vector2d &x1, const Eigen::Vector2d &x2, const Eigen::Matrix3d &F) {
-    const Eigen::Vector3d x1h = x1.homogeneous();
-    const Eigen::Vector3d x2h = x2.homogeneous();
-    double C = x2h.dot(F * x1h);
-    double nJc_sq = (F.block<2, 3>(0, 0) * x1h).squaredNorm() + (F.block<3, 2>(0, 0).transpose() * x2h).squaredNorm();
+    const double x1_0 = x1(0), x1_1 = x1(1);
+    const double x2_0 = x2(0), x2_1 = x2(1);
+    const double Fx1_0 = F(0, 0) * x1_0 + F(0, 1) * x1_1 + F(0, 2);
+    const double Fx1_1 = F(1, 0) * x1_0 + F(1, 1) * x1_1 + F(1, 2);
+    const double Fx1_2 = F(2, 0) * x1_0 + F(2, 1) * x1_1 + F(2, 2);
+    const double C = x2_0 * Fx1_0 + x2_1 * Fx1_1 + Fx1_2;
+    const double Ftx2_0 = F(0, 0) * x2_0 + F(1, 0) * x2_1 + F(2, 0);
+    const double Ftx2_1 = F(0, 1) * x2_0 + F(1, 1) * x2_1 + F(2, 1);
+    const double nJc_sq = Fx1_0 * Fx1_0 + Fx1_1 * Fx1_1 + Ftx2_0 * Ftx2_0 + Ftx2_1 * Ftx2_1;
     return C / std::sqrt(nJc_sq);
 }
 
@@ -190,6 +194,8 @@ class MonoDepthRelPoseRefiner : public RefinerBase<MonoDepthTwoViewGeometry, Acc
 
         Eigen::Matrix<double, 2, 3> Jproj;
         Jproj.setZero();
+        Eigen::Matrix<double, 2, Eigen::Dynamic> J(2, np);
+        Eigen::Matrix<double, 1, Eigen::Dynamic> J_sam(1, np);
 
         for (size_t i = 0; i < x1.size(); ++i) {
             // Reprojection error
@@ -214,7 +220,6 @@ class MonoDepthRelPoseRefiner : public RefinerBase<MonoDepthTwoViewGeometry, Acc
                     Jproj(0, 2) = -Z1(0) * inv_z * inv_z;
                     Jproj(1, 2) = -Z1(1) * inv_z * inv_z;
 
-                    Eigen::Matrix<double, 2, Eigen::Dynamic> J(2, np);
                     // Jacobian w.r.t. rotation
                     Eigen::Matrix<double, 2, 3> dZ = Jproj * R;
                     J.col(0) = -X1i(2) * dZ.col(1) + X1i(1) * dZ.col(2);
@@ -227,7 +232,7 @@ class MonoDepthRelPoseRefiner : public RefinerBase<MonoDepthTwoViewGeometry, Acc
 
                     if (refine_shift) {
                         // Jacobian w.r.t. shift1
-                        J.col(7) = Jproj * R * X1o;
+                        J.col(7) = dZ * X1o;
                         // Jacobian w.r.t. shift2
                         J.col(8).setZero();
                     }
@@ -248,7 +253,6 @@ class MonoDepthRelPoseRefiner : public RefinerBase<MonoDepthTwoViewGeometry, Acc
                     Jproj(0, 2) = -Z2(0) * inv_z * inv_z;
                     Jproj(1, 2) = -Z2(1) * inv_z * inv_z;
 
-                    Eigen::Matrix<double, 2, Eigen::Dynamic> J(2, np);
                     // Jacobian w.r.t. rotation
                     Eigen::Vector3d X2t = X2i - geometry.pose.t;
                     Eigen::Matrix3d dZdr;
@@ -261,15 +265,16 @@ class MonoDepthRelPoseRefiner : public RefinerBase<MonoDepthTwoViewGeometry, Acc
                     dZdr(1, 2) = -X2t.dot(R.col(0));
                     J.block<2, 3>(0, 0) = Jproj * dZdr;
                     // Jacobian w.r.t. translation
-                    J.block<2, 3>(0, 3) = -Jproj * Rt;
+                    const Eigen::Matrix<double, 2, 3> Jproj_Rt = Jproj * Rt;
+                    J.block<2, 3>(0, 3) = -Jproj_Rt;
                     // Jacobian w.r.t. scale
-                    J.col(6) = Jproj * Rt * X2s;
+                    J.col(6) = Jproj_Rt * X2s;
 
                     if (refine_shift) {
                         // Jacobian w.r.t. shift1
                         J.col(7).setZero();
                         // Jacobian w.r.t. shift2
-                        J.col(8) = scale * Jproj * Rt * X2o;
+                        J.col(8) = scale * (Jproj_Rt * X2o);
                     }
 
                     res *= sr;
@@ -283,7 +288,6 @@ class MonoDepthRelPoseRefiner : public RefinerBase<MonoDepthTwoViewGeometry, Acc
                 Eigen::Matrix<double, 1, 9> dF;
                 const double r = compute_sampson_jacobian(x1[i], x2[i], E, dF);
 
-                Eigen::Matrix<double, 1, Eigen::Dynamic> J_sam(1, np);
                 J_sam.setZero();
                 J_sam.block<1, 3>(0, 0) = dF * dR;
                 J_sam.block<1, 3>(0, 3) = dF * dt;
